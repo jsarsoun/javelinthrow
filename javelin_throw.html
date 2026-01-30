@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interactive Javelin Throw Simulation</title>
+    <style>
+        body { margin: 0; display: flex; flex-direction: column; align-items: center; background-color: #f0f0f0; font-family: Arial, sans-serif; }
+        #container { width: 80vw; height: 70vh; max-width: 1000px; border: 1px solid #ccc; position: relative; }
+        #controls { padding: 15px; background-color: #fff; border-radius: 5px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-top: 10px; display: grid; grid-template-columns: auto auto; gap: 10px 20px; align-items: center; }
+        label { font-weight: bold; }
+        input[type="range"] { width: 150px; }
+        button { padding: 8px 15px; background-color: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        button:hover { background-color: #0056b3; }
+        #info { margin-top: 10px; font-size: 0.9em; }
+        #info p { margin: 5px 0; }
+    </style>
+</head>
+<body>
+    <h1>Javelin Throw Simulation</h1>
+    <div id="container"></div>
+    <div id="controls">
+        <label for="throwPower">Throw Power (m/s):</label>
+        <div><input type="range" id="throwPower" min="10" max="40" value="25" step="0.5"><span id="throwPowerValue">25</span> m/s</div>
+
+        <label for="launchAngle">Launch Angle (°):</label>
+        <div><input type="range" id="launchAngle" min="10" max="70" value="35" step="1"><span id="launchAngleValue">35</span>°</div>
+
+        <label for="athleteHeight">Athlete Relative Height:</label>
+        <div><input type="range" id="athleteHeight" min="0.8" max="1.2" value="1.0" step="0.05"><span id="athleteHeightValue">1.0</span></div>
+        
+        <div></div> <button id="throwButton">Throw Javelin</button>
+        <button id="resetButton">Reset</button>
+    </div>
+    <div id="info">
+        <p>Current Height: <span id="currentHeight">0.00</span> m</p>
+        <p>Max Height: <span id="maxHeight">0.00</span> m</p>
+        <p>Distance: <span id="distance">0.00</span> m</p>
+        <p>Status: <span id="status">Idle</span></p>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.164.1/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.164.1/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        let scene, camera, renderer, controls;
+        let javelin, athlete;
+        let ground;
+
+        // Simulation parameters
+        const g = 9.81; // m/s^2
+        let initialVelocity = 25; // m/s
+        let launchAngleDeg = 35; // degrees
+        let athleteRelativeHeight = 1.0; // Multiplier for base height
+        let releaseHeight = 1.8; // Will be calculated based on base height and relative height
+
+        // Simulation state
+        let isThrowing = false;
+        let time = 0;
+        let initialJavelinPos = new THREE.Vector3(); 
+        let v0x, v0y;
+
+        // Trajectory
+        let trajectoryLine;
+        const trajectoryPoints = [];
+        const MAX_TRAJECTORY_POINTS = 200;
+
+        // DOM Elements
+        const throwPowerSlider = document.getElementById('throwPower');
+        const throwPowerValue = document.getElementById('throwPowerValue');
+        const launchAngleSlider = document.getElementById('launchAngle');
+        const launchAngleValue = document.getElementById('launchAngleValue');
+        const athleteHeightSlider = document.getElementById('athleteHeight');
+        const athleteHeightValue = document.getElementById('athleteHeightValue');
+
+        const throwButton = document.getElementById('throwButton');
+        const resetButton = document.getElementById('resetButton');
+
+        const currentHeightDisplay = document.getElementById('currentHeight'); 
+        const maxHeightDisplay = document.getElementById('maxHeight');
+        const distanceDisplay = document.getElementById('distance');
+        const statusDisplay = document.getElementById('status');
+
+        function init() {
+            const container = document.getElementById('container');
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb); 
+
+            camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000); 
+            camera.position.set(5, 5, 15);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            container.appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.target.set(10, 2, 0); 
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 1.0);
+            directionalLight.position.set(10, 20, 10);
+            directionalLight.castShadow = true;
+            directionalLight.shadow.mapSize.width = 1024;
+            directionalLight.shadow.mapSize.height = 1024;
+            scene.add(directionalLight);
+
+            const groundGeometry = new THREE.PlaneGeometry(200, 50);
+            const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x228B22, side: THREE.DoubleSide });
+            ground = new THREE.Mesh(groundGeometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            createAthlete();
+            createJavelin();
+
+            const lineMaterial = new THREE.LineBasicMaterial({ color: 0xff0000 });
+            const lineGeometry = new THREE.BufferGeometry();
+            trajectoryLine = new THREE.Line(lineGeometry, lineMaterial);
+            scene.add(trajectoryLine);
+
+            throwPowerSlider.addEventListener('input', (e) => {
+                initialVelocity = parseFloat(e.target.value);
+                throwPowerValue.textContent = initialVelocity.toFixed(1);
+                 if (!isThrowing && !armAnimationStartTime) orientJavelinForThrow();
+            });
+            launchAngleSlider.addEventListener('input', (e) => {
+                launchAngleDeg = parseFloat(e.target.value);
+                launchAngleValue.textContent = launchAngleDeg.toFixed(0);
+                if (!isThrowing && !armAnimationStartTime) orientJavelinForThrow();
+            });
+             athleteHeightSlider.addEventListener('input', (e) => {
+                athleteRelativeHeight = parseFloat(e.target.value);
+                athleteHeightValue.textContent = athleteRelativeHeight.toFixed(2);
+                updateReleaseHeight(); 
+            });
+
+            throwButton.addEventListener('click', startThrow);
+            resetButton.addEventListener('click', resetSimulation);
+
+            window.addEventListener('resize', onWindowResize);
+            onWindowResize(); 
+
+            updateReleaseHeight(); 
+            animate();
+        }
+
+        function updateReleaseHeight() {
+            const baseAthleteBodyHeight = 1.77; // <<< UPDATED BASE HEIGHT
+            releaseHeight = (baseAthleteBodyHeight + 0.4) * athleteRelativeHeight; // Release point ~0.4m above scaled head
+             if (athlete) {
+                athlete.scale.set(1, athleteRelativeHeight, 1);
+                // Set athlete's Y position so their "feet" (center of the group's base) are on the ground (y=0)
+                // The athlete group's origin is effectively at the center of the torso base.
+                // Torso height is baseAthleteBodyHeight (when scale is 1).
+                // So, for the group to sit on y=0, its y_pos needs to be half its scaled height.
+                athlete.position.y = (baseAthleteBodyHeight * athleteRelativeHeight) / 2; 
+                if (!isThrowing && !armAnimationStartTime) { 
+                    resetJavelinPosition();
+                }
+            }
+        }
+
+        function createAthlete() {
+            athlete = new THREE.Group();
+            const headRadius = 0.25; // Relative to body size
+            const bodyHeight = 1.77; // <<< UPDATED BASE HEIGHT for visual construction
+            const bodyRadius = 0.2;  // Relative to body size
+
+            // Torso: Its origin is at its center.
+            const torsoGeometry = new THREE.CylinderGeometry(bodyRadius, bodyRadius, bodyHeight, 16);
+            const torsoMaterial = new THREE.MeshStandardMaterial({ color: 0x0000ff });
+            const torso = new THREE.Mesh(torsoGeometry, torsoMaterial);
+            torso.castShadow = true;
+            // Torso is added at athlete group's origin (0,0,0 relative to athlete group)
+            // The athlete group itself will be positioned by updateReleaseHeight so its base is at y=0.
+            athlete.add(torso); 
+
+            // Head: Positioned on top of the torso.
+            const headGeometry = new THREE.SphereGeometry(headRadius, 16, 16);
+            const headMaterial = new THREE.MeshStandardMaterial({ color: 0xffdbac });
+            const head = new THREE.Mesh(headGeometry, headMaterial);
+            head.castShadow = true;
+            head.position.y = bodyHeight / 2 + headRadius; 
+            athlete.add(head);
+            
+            // Arm
+            const armLength = 0.7 * (bodyHeight/1.77); // Scale arm length proportionally if base height changes significantly
+            const armRadius = 0.08 * (bodyHeight/1.77);
+            const armGeometry = new THREE.CylinderGeometry(armRadius, armRadius, armLength, 8);
+            const armMaterial = new THREE.MeshStandardMaterial({color: 0xffdbac});
+            const throwingArm = new THREE.Mesh(armGeometry, armMaterial);
+            throwingArm.castShadow = true;
+            throwingArm.geometry.translate(0, armLength / 2, 0); // Pivot at one end
+            throwingArm.rotation.z = THREE.MathUtils.degToRad(-45); 
+            // Position arm on the upper part of the torso
+            throwingArm.position.set(0, (bodyHeight / 2) * 0.7, bodyRadius); 
+            athlete.add(throwingArm);
+            athlete.throwingArm = throwingArm; 
+
+            scene.add(athlete);
+        }
+
+        function createJavelin() {
+            const javelinLength = 2.5;
+            const javelinRadius = 0.02;
+
+            const shaftGeometry = new THREE.CylinderGeometry(javelinRadius, javelinRadius, javelinLength - 0.3, 12);
+            const shaftMaterial = new THREE.MeshStandardMaterial({ color: 0xaaaaaa });
+            const shaft = new THREE.Mesh(shaftGeometry, shaftMaterial);
+            shaft.castShadow = true;
+
+            const tipGeometry = new THREE.ConeGeometry(javelinRadius * 1.5, 0.3, 12);
+            const tipMaterial = new THREE.MeshStandardMaterial({ color: 0x777777 });
+            const tip = new THREE.Mesh(tipGeometry, tipMaterial);
+            tip.castShadow = true;
+            tip.position.y = (javelinLength - 0.3) / 2 + 0.3 / 2; 
+
+            javelin = new THREE.Group();
+            javelin.add(shaft);
+            javelin.add(tip);
+            
+            javelin.rotation.x = Math.PI / 2; 
+            scene.add(javelin);
+        }
+        
+        function orientJavelinForThrow() {
+            if (!javelin || !athlete || !athlete.throwingArm) return;
+            
+            javelin.position.set(
+                athlete.position.x + 0.5, 
+                releaseHeight, 
+                athlete.position.z 
+            );
+            
+            javelin.rotation.set(Math.PI / 2, 0, 0); 
+            javelin.rotation.z = -THREE.MathUtils.degToRad(launchAngleDeg); 
+        }
+
+        function resetJavelinPosition() {
+            if (!javelin || !athlete) return;
+            
+            orientJavelinForThrow(); 
+
+            trajectoryPoints.length = 0;
+            if (trajectoryLine && trajectoryLine.geometry) {
+                trajectoryLine.geometry.setFromPoints(trajectoryPoints);
+            }
+
+            currentHeightDisplay.textContent = releaseHeight.toFixed(2); 
+            maxHeightDisplay.textContent = releaseHeight.toFixed(2); 
+            distanceDisplay.textContent = "0.00";
+        }
+
+        function startThrow() {
+            if (isThrowing || armAnimationStartTime !== 0) return;
+
+            resetSimulationStateBeforeThrow(); 
+
+            statusDisplay.textContent = "Throwing...";
+            throwButton.disabled = true;
+            resetButton.disabled = true;
+
+            const launchAngleRad = THREE.MathUtils.degToRad(launchAngleDeg);
+            v0x = initialVelocity * Math.cos(launchAngleRad);
+            v0y = initialVelocity * Math.sin(launchAngleRad);
+            
+            initialJavelinPos.copy(javelin.position); 
+            
+            currentHeightDisplay.textContent = initialJavelinPos.y.toFixed(2);
+            maxHeightDisplay.textContent = initialJavelinPos.y.toFixed(2); 
+            distanceDisplay.textContent = "0.00";
+
+            animateArmThrow();
+        }
+        
+        let armAnimationStartTime = 0;
+        const armAnimationDuration = 0.5; 
+
+        function animateArmThrow() {
+            armAnimationStartTime = performance.now() / 1000.0; 
+        }
+
+        function updateThrowAnimation(currentTimeSeconds) {
+            if (!armAnimationStartTime) return; 
+
+            const elapsedTime = currentTimeSeconds - armAnimationStartTime;
+            const arm = athlete.throwingArm;
+            const armLength = 0.7 * (1.77/1.77); // Keep consistent with arm creation logic
+
+            if (elapsedTime < armAnimationDuration) {
+                const startArmAngle = THREE.MathUtils.degToRad(-70); 
+                const endArmVisualAngle = THREE.MathUtils.degToRad(launchAngleDeg + 10); 
+                
+                const progress = elapsedTime / armAnimationDuration;
+                const currentArmAngle = THREE.MathUtils.lerp(startArmAngle, endArmVisualAngle, progress);
+                arm.rotation.z = currentArmAngle; 
+
+                const handOffsetLocal = new THREE.Vector3(0, armLength, 0); // Arm extends along its local Y
+                const handWorldPosition = handOffsetLocal.clone().applyMatrix4(arm.matrixWorld);
+                
+                javelin.position.copy(handWorldPosition);
+                javelin.rotation.z = currentArmAngle - THREE.MathUtils.degToRad(15 + launchAngleDeg);
+
+                currentHeightDisplay.textContent = javelin.position.y.toFixed(2);
+
+            } else {
+                armAnimationStartTime = 0; 
+                time = 0; 
+                isThrowing = true; 
+                
+                initialJavelinPos.set(
+                    athlete.position.x + 0.7, 
+                    releaseHeight, 
+                    athlete.position.z
+                );
+                javelin.position.copy(initialJavelinPos);
+                javelin.rotation.set(Math.PI / 2, 0, 0); 
+                javelin.rotation.z = -THREE.MathUtils.degToRad(launchAngleDeg); 
+
+                currentHeightDisplay.textContent = initialJavelinPos.y.toFixed(2);
+                maxHeightDisplay.textContent = initialJavelinPos.y.toFixed(2); 
+                distanceDisplay.textContent = "0.00";
+
+                arm.rotation.z = THREE.MathUtils.degToRad(launchAngleDeg + 30); 
+                statusDisplay.textContent = "In Flight...";
+            }
+        }
+
+        function updateProjectile(deltaTime) {
+            if (!isThrowing) return; 
+
+            time += deltaTime;
+
+            const currentX = initialJavelinPos.x + v0x * time;
+            const currentY = initialJavelinPos.y + v0y * time - 0.5 * g * time * time;
+
+            javelin.position.x = currentX;
+            javelin.position.y = currentY;
+
+            const currentVy = v0y - g * time;
+            const flightAngleRad = Math.atan2(currentVy, v0x); 
+            javelin.rotation.z = -flightAngleRad; 
+
+            if (trajectoryPoints.length < MAX_TRAJECTORY_POINTS) {
+                trajectoryPoints.push(new THREE.Vector3(currentX, currentY, initialJavelinPos.z));
+                trajectoryLine.geometry.setFromPoints(trajectoryPoints);
+            }
+
+            const currentDistFromStartX = currentX - initialJavelinPos.x;
+            
+            currentHeightDisplay.textContent = Math.max(0, currentY).toFixed(2); 
+            distanceDisplay.textContent = currentDistFromStartX.toFixed(2);
+
+            const currentMaxRecordedAbsoluteHeight = parseFloat(maxHeightDisplay.textContent);
+            if (currentY > currentMaxRecordedAbsoluteHeight) {
+                 maxHeightDisplay.textContent = currentY.toFixed(2);
+            }
+
+            const javelinLength = 2.5;
+            const tipGroundCheckY = javelin.position.y - (javelinLength/2) * Math.abs(Math.sin(-javelin.rotation.z));
+
+            if (tipGroundCheckY <= 0 && time > 0.1) { 
+                isThrowing = false;
+                
+                javelin.position.y -= tipGroundCheckY; 
+                const finalDist = javelin.position.x - initialJavelinPos.x;
+                const finalActualHeight = Math.max(0, javelin.position.y); 
+
+                statusDisplay.textContent = `Landed! Range: ${finalDist.toFixed(2)}m`;
+                distanceDisplay.textContent = finalDist.toFixed(2); 
+                currentHeightDisplay.textContent = finalActualHeight.toFixed(2);
+
+                throwButton.disabled = false;
+                resetButton.disabled = false;
+            }
+        }
+        
+        function resetSimulationStateBeforeThrow() {
+            isThrowing = false; 
+            armAnimationStartTime = 0; 
+            time = 0; 
+
+            trajectoryPoints.length = 0;
+            if (trajectoryLine && trajectoryLine.geometry) {
+                 trajectoryLine.geometry.setFromPoints(trajectoryPoints);
+            }
+            
+            updateReleaseHeight(); 
+            statusDisplay.textContent = "Preparing..."; 
+        }
+
+        function resetSimulation() {
+            isThrowing = false;
+            armAnimationStartTime = 0;
+            time = 0;
+
+            trajectoryPoints.length = 0;
+             if (trajectoryLine && trajectoryLine.geometry) {
+                trajectoryLine.geometry.setFromPoints(trajectoryPoints);
+            }
+            
+            statusDisplay.textContent = "Idle";
+            
+            throwButton.disabled = false;
+            resetButton.disabled = false;
+            
+            if (athlete && athlete.throwingArm) {
+                 athlete.throwingArm.rotation.z = THREE.MathUtils.degToRad(-45); 
+            }
+            updateReleaseHeight(); 
+        }
+
+        function onWindowResize() {
+            const container = document.getElementById('container');
+            if (camera && renderer && container) { 
+                camera.aspect = container.clientWidth / container.clientHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(container.clientWidth, container.clientHeight);
+            }
+        }
+
+        let lastFrameTime = 0;
+        function animate(currentTime) {
+            requestAnimationFrame(animate);
+
+            const currentTimeSeconds = currentTime / 1000.0;
+            const deltaTime = lastFrameTime > 0 ? currentTimeSeconds - lastFrameTime : 1/60; 
+            lastFrameTime = currentTimeSeconds;
+            
+            if(controls) controls.update(); 
+
+            if (armAnimationStartTime !== 0) { 
+                updateThrowAnimation(currentTimeSeconds);
+            } else if (isThrowing) { 
+                updateProjectile(deltaTime);
+            }
+            
+            if(renderer && scene && camera) renderer.render(scene, camera);
+        }
+
+        init();
+
+    </script>
+</body>
+</html>
